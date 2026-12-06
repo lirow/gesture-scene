@@ -8,9 +8,20 @@ built with MediaPipe Hand Landmarker and three.js.
 
 ![Live particle showcase](docs/images/showcase.png)
 
+## Live demo
+
+**https://lab.lirown.cn/particles/**
+
+The landing page is a live particle showcase that requests neither camera nor model;
+camera permission is asked for only after you pick a preset and enter the scene.
+The personal site uses the original demo album; the public repository ships only
+redistributable placeholder assets.
+
 ## Features
 
 - Two presets: a pulsing pink heart and a Christmas tree with ornaments and falling snow.
+- The heart's thickness varies with height (thicker lobes, tapering tip), so it still reads
+  as a solid object at grazing angles; it grows bottom-up on entry.
 - Continuous pinch-to-zoom photos, release-to-return, and a quick-swipe throw gesture.
 - Separate gesture, rendering, and preset modules, with desktop and portrait performance tiers.
 - Presentation and live/debug modes, plus synthesized WebAudio effects.

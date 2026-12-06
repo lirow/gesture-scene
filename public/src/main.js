@@ -71,7 +71,11 @@ function setState(text, color = '#8fd3ff') {
 }
 function bootMsg(s) { $('boot-msg').textContent = s; }
 function bootErr(s) { $('boot-err').textContent = s; }
-function bootDone() { $('boot').classList.add('gone'); }
+function bootDone() {
+  $('boot').classList.add('gone');
+  // 生长动画交给遮罩撤掉之后再放，否则会在遮罩后面白白播完
+  if (window.__tree?.playBuild) window.__tree.playBuild();
+}
 
 /**
  * 更新启动进度条。
@@ -175,10 +179,12 @@ syncSoundLabel();
 // 默认演示模式：不显示摄像头实况、按钮栏、提示文字、左上数据面板，给外人看的就是干净画面。
 // 但必须有出口，否则切进去就出不来 —— 右上角保留一个几乎透明的工具坞，hover 才浮现，
 // 另外 D 键随时切换、?ui=1 / ?ui=0 可以强制指定（分享链接或调试时用）。
-const MODE_KEY = 'gt-mode';
+//
+// 默认**每次进入都是演示模式**（信息层全隐藏）。以前这里会读 localStorage 记住上次按 D 的结果，
+// 结果按过一次 D 之后每次打开都变成实况、HUD 全露出来 —— 和「进去先看画面」的设计相反，所以去掉记忆。
 const isDemo = () => document.body.classList.contains('demo');
 
-function setMode(mode, save = true) {
+function setMode(mode) {
   const demo = mode !== 'live';
   document.body.classList.toggle('demo', demo);
   const btn = $('btn-mode');
@@ -186,19 +192,12 @@ function setMode(mode, save = true) {
     btn.textContent = demo ? '实况' : '演示';
     btn.title = demo ? '切到实况模式（D 键）' : '切回演示模式（D 键）';
   }
-  if (save) { try { localStorage.setItem(MODE_KEY, demo ? 'demo' : 'live'); } catch { /* 隐私模式 */ } }
 }
 const toggleMode = () => setMode(isDemo() ? 'live' : 'demo');
 
 function bindMode() {
-  const q = qs.get('ui');
-  if (q === '1') setMode('live', false);
-  else if (q === '0') setMode('demo', false);
-  else {
-    let saved = null;
-    try { saved = localStorage.getItem(MODE_KEY); } catch { /* 隐私模式 */ }
-    setMode(saved === 'live' ? 'live' : 'demo', false);   // 没有记录时默认演示
-  }
+  // ?ui=1 强制实况（调试/分享用），其余一律演示模式
+  setMode(qs.get('ui') === '1' ? 'live' : 'demo');
   $('btn-mode')?.addEventListener('click', toggleMode);
   $('btn-sound')?.addEventListener('click', () => {
     sfx.setEnabled(!sfx.enabled);
@@ -651,8 +650,10 @@ function onDetect(now) {
 
   // 手势 → 展开度（状态真正切换时才出声，避免连续帧重复）
   if (out.changed) {
-    if (out.state === 'open') sfx.whoosh(1);
-    else if (out.state === 'fist') sfx.whoosh(-1);
+    if (out.state === 'open') {
+      if (tree.progress < 0.25) sfx.bloom();   // 从收拢展开才奏一句，避免每次换手都响
+      sfx.whoosh(1);
+    } else if (out.state === 'fist') sfx.whoosh(-1);
   }
   if (out.state === 'open') tree.setExpand(1);
   else if (out.state === 'fist') tree.setExpand(0);
@@ -716,7 +717,7 @@ function loop(now) {
 function bindKeyboard() {
   window.addEventListener('keydown', e => {
     const k = e.key.toLowerCase();
-    if (k === 'o') { tree.setExpand(1); sfx.whoosh(1); }
+    if (k === 'o') { tree.setExpand(1); sfx.bloom(); sfx.whoosh(1); }
     if (k === 'f') { tree.setExpand(0); sfx.whoosh(-1); }
     if (k === 'p' && !e.repeat) {
       keyPinch = true;

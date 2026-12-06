@@ -116,6 +116,11 @@ export class GestureScene {
     this.pulseMul = 1;
     this.pulseEnv = 0;
 
+    // 生长进度：默认 1（已经长好）。playBuild() 会归零重放一次，
+    // 由调用方在启动遮罩撤掉之后触发，否则动画会在遮罩后面白白播完。
+    this.build = 1;
+    this.buildOn = false;
+
     // 抽卡飞行动画
     this._flyFrom = new THREE.Vector3(0, 0, 0);
     this._flyRot = new THREE.Vector3();
@@ -153,6 +158,7 @@ export class GestureScene {
     const rot = new Float32Array(COUNT);
     const cell = new Float32Array(COUNT * 2);
     const nrm = new Float32Array(COUNT * 3);
+    const reveal = new Float32Array(COUNT);
 
     const { cols, rows } = this.elemAtlas;
     const shape = this.preset.shape;
@@ -207,6 +213,23 @@ export class GestureScene {
     g.setAttribute('aCell', new THREE.BufferAttribute(cell, 2));
     g.setAttribute('aNormal', new THREE.BufferAttribute(nrm, 3));
 
+    // 生长顺序：按高度自下而上，再掺 18% 的随机抖动，边界才不会是一条水平直线。
+    // 只依赖生成出来的位置，题材不用为「怎么长」再写一套配置。
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < COUNT; i++) {
+      const y = pos[i * 3 + 1];
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    const spanY = maxY - minY || 1;
+    for (let i = 0; i < COUNT; i++) {
+      const ny = (pos[i * 3 + 1] - minY) / spanY;
+      // aReveal 小 = 先出现。ny 在底部是 0，所以底部先长出来。
+      reveal[i] = ny * 0.82 + RV[i * 24 + 20] * 0.18;
+    }
+    g.setAttribute('aReveal', new THREE.BufferAttribute(reveal, 1));
+
     this.pMat = new THREE.ShaderMaterial({
       uniforms: {
         uProgress: { value: 0 },
@@ -222,6 +245,13 @@ export class GestureScene {
         uHot: { value: this.tier.hot },
         uFlareTint: { value: new THREE.Vector3().fromArray(this.tier.flareTint || [1, 1, 1]) },
         uTime: { value: 0 },
+        uBuild: { value: 1 },
+        uFrontTint: { value: new THREE.Vector3().fromArray(this.tier.revealTint || [1, 1, 1]) },
+        uDepthNear: { value: this.baseCamZ - 1.15 },
+        uDepthSpan: { value: this.tier.depthSpan ?? 2.2 },
+        uDepthFloor: { value: this.tier.depthFloor ?? 1.0 },
+        uSide: { value: 0 },
+        uSideFloor: { value: this.tier.sideDim ?? 1.0 },
         uPixelScale: { value: 1000 },
         uAtlas: { value: this.elemAtlas.texture },
         uCellSize: { value: new THREE.Vector2(1 / this.elemAtlas.cols, 1 / this.elemAtlas.rows) },
@@ -237,6 +267,13 @@ export class GestureScene {
     this.points = new THREE.Points(g, this.pMat);
     this.points.frustumCulled = false;
     this.group.add(this.points);
+  }
+
+  /** 重放一次「自下而上长出来」。启动遮罩撤掉后调用，别在遮罩后面播完 */
+  playBuild(sec) {
+    this.build = 0;
+    this.buildOn = true;
+    this._buildSec = sec || this.tier.buildSec || 1.6;
   }
 
   // ---------------- 照片缩略图 ----------------
@@ -327,7 +364,9 @@ export class GestureScene {
       ? cfg.layers
       : [{ size: cfg.size ?? 4, opacity: cfg.opacity ?? 0.5, z: cfg.z ?? -1.4, y: cfg.y ?? 0 }];
 
-    const tex = new THREE.CanvasTexture(makeGlowTexture(cfg.color || '#ffffff', 256));
+    // 内核与外圈不同色：中心偏珠白（像真的发光体），外圈才是显示色。
+    // 单色柔光要么像贴纸、要么像脏镜头，双色才有「光源 + 它照亮的雾」的层次。
+    const tex = new THREE.CanvasTexture(makeGlowTexture(cfg.color || '#ffffff', 256, cfg.coreColor || null));
     tex.colorSpace = THREE.SRGBColorSpace;
 
     this.auraLayers = layers.map((l) => {
@@ -847,6 +886,13 @@ export class GestureScene {
     this.pMat.uniforms.uTime.value = this.time;
     this.phMat.uniforms.uProgress.value = this.progress;
 
+    // ---- 生长：一次播完就停 ----
+    if (this.buildOn && this.build < 1) {
+      this.build = Math.min(1, this.build + dt / (this._buildSec || 1.6));
+      if (this.build >= 1) this.buildOn = false;
+    }
+    this.pMat.uniforms.uBuild.value = this.build;
+
     // ---- 手部操控：位移喂角速度 → 自转 + 俯仰，手停下就停、手离开自动回中 ----
     const decay = Math.exp(-dt * ui.handSpinDecay);
     this.handSpinY *= decay;
@@ -863,7 +909,12 @@ export class GestureScene {
     this.group.rotation.y = this.spinAngle;
     this.rig.rotation.x = this.pitchAngle;
 
+    // 侧对镜头程度 0..1：转到正侧面时投影面积只剩三分之一，
+    // 同样的粒子数挤进去会糊成一条亮带，按这个系数整体压一档。
+    this.pMat.uniforms.uSide.value = Math.abs(Math.sin(this.spinAngle));
+
     this.camera.position.z = this.baseCamZ + this.progress * th.expandCamZ;
+    this.pMat.uniforms.uDepthNear.value = this.camera.position.z - 1.15;
     this.camera.lookAt(th.camera.lookAt[0], th.camera.lookAt[1], th.camera.lookAt[2]);
 
     // ---- 整体脉动：缩放 + 亮度一起呼吸 ----

@@ -12,11 +12,21 @@
 //
 // 轮廓采样成多边形后，用「点在多边形内 + 到边界距离」做填充与厚度；
 // 同时用距离场的梯度算法线，交给着色器做「朝向越正越亮」，这是体积感的来源。
+//
+// ---- 第三版厚度：从「一块鼓起来的铁片」改成「一个真的鼓起来的心」 ----
+// 上一版的厚度只由「到轮廓的距离 d」决定，于是：
+//   1. 半厚只有 0.46，鼓度 THICK/DMAX = 0.46（半球是 1.0）→ 侧视厚:高只有 0.33；
+//   2. 中段厚度几乎恒定（侧视轮廓变异 12%）→ 转到 90° 是一根等宽的柱子，没有形状信息；
+//   3. 剖面 sin(π/2·1.1u) 在 u≥0.909 被夹成常数 → 正脸中间是平台，法线最大只到 55°，
+//      等于没有真正的侧壁。
+// 现在改成三件事：半厚提到 0.72、剖面去掉夹逼并压出陡边、再乘一条**随高度变化的包络** g(y)
+// （两瓣最厚、心尖与凹口收薄）。侧视轮廓因此从「柱子」变成「桃子」，转到侧面仍读得出是心。
+// 法线必须同步补上 ∂z/∂y，否则光照和几何对不上，会亮得很怪。
 
 import { ELEM, ELEM_SIZE } from './elements.js';
 
 export const W = 2.80;        // 心宽（世界单位）
-export const THICK = 0.46;    // 半厚度：最厚处 0.92（心宽：厚度 ≈ 1 : 0.72，才像充了气）
+export const THICK = 0.72;    // 半厚：最厚处 1.44（心宽：厚度 ≈ 1 : 0.51，才像充了气）
 const YS = 1.08;              // 纵向拉伸：图标本身偏扁，拉 8% 让宽高接近 1:1
 
 // ---- Material Icons `favorite` 的路径（24×24，y 轴向下）----
@@ -86,6 +96,7 @@ const BXH = (BX1 - BX0) / 2;
 const BYH = (BY1 - BY0) / 2;
 const BCX = (BX0 + BX1) / 2;
 const BCY = (BY0 + BY1) / 2;
+const BSPAN = BY1 - BY0 || 1;
 
 /**
  * 一次遍历得到：是否在内部、到边界最近距离、以及最近点的方向（距离场梯度）。
@@ -134,13 +145,42 @@ const DMAX = (() => {
   return m || 1;
 })();
 
-/** 缓冲垫剖面：边缘收到 0，中部最厚。返回 z 与 dz/dd */
-function cushion(d) {
-  const u = Math.min(1, (d / DMAX) * 1.1);
-  const k = Math.PI * 0.5;
+/**
+ * 高度包络：两瓣最厚、心尖与顶部凹口收薄。
+ * 上一版没有这一项，侧视才是一根等宽的柱子 —— 这是「侧面看着像剪纸」的主因。
+ * ny：0 心尖 .. 1 顶部；峰值落在 ny≈0.66（两瓣中心偏下），也就是心最宽处。
+ */
+function envelope(ny) {
+  const s = Math.sin(Math.PI * Math.pow(ny, 1.65));
+  return 0.42 + 0.58 * Math.pow(Math.max(0, s), 0.85);
+}
+
+/** envelope 对 ny 的导数（法线的 ∂z/∂y 要用） */
+function envelopeSlope(ny) {
+  const p = Math.pow(Math.max(1e-4, ny), 1.65);
+  const s = Math.max(1e-4, Math.sin(Math.PI * p));
+  return 0.58 * 0.85 * Math.pow(s, -0.15)
+    * Math.cos(Math.PI * p) * Math.PI * 1.65 * Math.pow(Math.max(1e-4, ny), 0.65);
+}
+
+// 剖面指数：0.58 让边缘接近竖直、中心圆顶；不再乘 1.1 再夹逼（那会在正脸中间留一块平台）
+const PROF_P = 0.58;
+
+/**
+ * 缓冲垫剖面：边缘收到 0，中部最厚。
+ * 返回 z 以及它的一阶偏导（法线用）：dz/dd 沿「离开轮廓」方向，dzdy 沿高度方向。
+ */
+function cushion(d, y) {
+  const u = Math.min(1, d / DMAX);
+  const sn = Math.max(1e-6, Math.sin(Math.PI * 0.5 * u));
+  const prof = Math.pow(sn, PROF_P);
+  const dprof = PROF_P * Math.pow(sn, PROF_P - 1) * Math.cos(Math.PI * 0.5 * u) * (Math.PI * 0.5);
+  const ny = Math.min(1, Math.max(0, (y - BY0) / BSPAN));
+  const g = envelope(ny);
   return {
-    z: THICK * Math.sin(k * u),
-    slope: THICK * k * 1.1 / DMAX * Math.cos(k * u),
+    z: THICK * g * prof,
+    dzdd: THICK * g * dprof / DMAX,
+    dzdy: THICK * envelopeSlope(ny) * prof / BSPAN,
   };
 }
 
@@ -170,24 +210,26 @@ export function layout(r, out) {
   out.x = x;
   out.y = y;
 
-  const { z: zSurf, slope } = cushion(pr.d);
+  const { z: zSurf, dzdd, dzdy } = cushion(pr.d, y);
 
-  // 绝大多数粒子贴在表面，少数留在内部当灯芯（把「中间只有一层」的暗区补上）
+  // 绝大多数粒子贴在表面，少数留在内部当灯芯（把「中间只有一层」的暗区补上）。
+  // 内缩从上一版的 0.70~1.0 收紧到 0.80~1.0：厚度变大后，法线是按「表面」算的，
+  // 粒子压得太靠里会让明暗和几何对不上。
   const shell = r[2] < 0.76;
   let side = 1;
   if (shell) {
     side = r[3] < 0.5 ? 1 : -1;
-    // 留三成厚度：全贴表面时，转到侧面会让边缘粒子叠成一条过曝亮带
-    out.z = side * zSurf * (0.70 + 0.30 * r[6]);
+    out.z = side * zSurf * (0.80 + 0.20 * r[6]);
   } else {
     side = r[3] < 0.5 ? 1 : -1;
     out.z = (r[6] * 2 - 1) * zSurf * 0.92;
   }
   out.shell = shell;
 
-  // 法线 ∝ (−f'(d)·∇d, ±1)：朝正面时 z 分量为正，背面为负
-  let nx = -slope * pr.gx;
-  let ny = -slope * pr.gy * 1.0;
+  // 法线 ∝ (−∇z, ±1)，其中 ∇z = (∂z/∂d·∇d) + (∂z/∂y)·ŷ。
+  // 上一版少了 ∂z/∂y 这一项，加了高度包络后光照会跟形状脱节。
+  let nx = -dzdd * pr.gx;
+  let ny = -(dzdd * pr.gy + dzdy);
   let nz = side;
   const len = Math.hypot(nx, ny, nz) || 1;
   out.nx = nx / len;
@@ -256,12 +298,18 @@ export function photoLayout(rnd, out) {
   if (!pr.inside) { x = BCX; y = BCY; pr = probe(x, y); }
 
   const side = rnd() < 0.5 ? 1 : -1;
-  const { z: zSurf } = cushion(pr.d);
+  const { z: zSurf } = cushion(pr.d, y);
   out.x = x;
   out.y = y;
-  out.z = side * (zSurf + 0.05);
+  out.z = side * (zSurf + 0.04);
   out.seed = rnd();
   out.tx = (rnd() - 0.5) * 0.5;
   out.ty = (rnd() - 0.5) * 0.7;
   out.tz = (rnd() - 0.5) * 0.5;
 }
+
+// 关于「结构分层」（引擎一度加过 shape.strands 图层，最后整体撤掉）：
+// 沿轮廓的光带在正脸很好看，但它躺在 z≈0 平面上，转到 90° 会压成一条竖缝，
+// 正好落在薄片中央，像折痕 —— 反而更「瘪」；换成的环绕椭圆环又像行星环。
+// 平面闭合曲线在侧视必然退化，只有 y 与 z 同时变化的曲线才在任何角度都有形状。
+// 结论记在这里：这条题材不做外挂结构层。

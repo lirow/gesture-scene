@@ -13,6 +13,7 @@ export const PARTICLE_VERT = /* glsl */`
   attribute float aRot;
   attribute vec2 aCell;
   attribute vec3 aNormal;   // 表面法线（预设给了才有意义，没给是 (0,0,1)）
+  attribute float aReveal;  // 生长顺序 0..1：小的先出现
   uniform float uProgress;
   uniform float uSize;
   uniform float uTime;
@@ -21,6 +22,13 @@ export const PARTICLE_VERT = /* glsl */`
   uniform float uGrow;     // 展开时粒子放大的倍数：云团要散得开就别放大
   uniform float uFace;     // 背光面压到多暗（1 = 不做明暗）
   uniform vec3 uLight;     // 光照方向（世界空间，已归一化）
+  uniform float uBuild;       // 生长进度 0..1（1 = 全部长出来）
+  uniform vec3 uFrontTint;    // 生长前沿的提亮色
+  uniform float uDepthNear;   // 深度衰减起点（离相机多近算「前」）
+  uniform float uDepthSpan;   // 从近到远衰减完的距离跨度
+  uniform float uDepthFloor;  // 最远处压到多暗（1 = 关闭）
+  uniform float uSide;        // 主体侧对镜头的程度 0..1
+  uniform float uSideFloor;   // 侧对时整体压到多亮（1 = 关闭）
   varying vec2 vCell;
   varying vec3 vColor;
   varying float vAlpha;
@@ -35,16 +43,31 @@ export const PARTICLE_VERT = /* glsl */`
 
     vec4 mv = modelViewMatrix * vec4(pos, 1.0);
     gl_Position = projectionMatrix * mv;
+
+    // 生长：自下而上依次点亮；前沿那一条额外放大提亮，等于「生长的笔尖在发光」。
+    float rv = uBuild * 1.16 - aReveal;
+    float grow = smoothstep(0.0, 0.09, rv);
+    float front = exp(-pow((rv - 0.05) / 0.055, 2.0)) * (1.0 - smoothstep(0.94, 1.0, uBuild));
+
     gl_PointSize = uSize * uSizeMul * aSize * (1.0 + t * uGrow) * uPixelScale / -mv.z;
+    gl_PointSize *= 1.0 + front * 0.85;
 
     // 体积明暗：用一盏固定方向光做法线漫反射。主体旋转时高光会在表面上移动，
     // 这才像「一个鼓起来的实体」；用视线方向（头部光）会显得平，因为左右对称。
     vec3 wn = normalize(mat3(modelMatrix) * aNormal);
     float lam = clamp(dot(wn, uLight), 0.0, 1.0);
 
+    // 深度衰减：加色混合下背面粒子会和正面叠成一片，给远处压一档才有前后层次。
+    float dep = clamp((-mv.z - uDepthNear) / uDepthSpan, 0.0, 1.0);
+
     vCell = aCell;
-    vColor = aColor;
+    vColor = mix(aColor, uFrontTint, front * 0.55);
     vAlpha = mix(0.92, 0.74, t) * mix(uFace, 1.0, lam);
+    vAlpha *= grow * (1.0 + front * 0.9);
+    vAlpha *= mix(1.0, uDepthFloor, dep);
+    // 侧对镜头时投影面积只剩三分之一，同样的粒子数挤进去必然过曝、糊成一条亮带。
+    // 这是画面级的补偿，不是逐粒子的掠射压暗 —— 后者会把转到侧面的主体掏空。
+    vAlpha *= mix(1.0, uSideFloor, uSide);
     vRot = aRot;
     vSeed = aSeed;
   }

@@ -14,6 +14,16 @@ export const tier = {
     photoPointSize: 0.085,
     ambientCount: 950,
 
+    // 生长（自下而上点亮）
+    buildSec: 1.9,
+    revealTint: [1.00, 0.90, 0.72],
+
+    // 深度衰减与侧对补偿：与爱心同一套机制，力度收一档（树本来就有前后层）
+    depthFloor: 0.74,
+    depthSpan: 2.3,
+    sideDim: 0.86,
+
+
     // 散光：见 engine/shaders.js 顶部注释
     elemAlpha: 0.46,
     flareSize: 2.4,
@@ -37,6 +47,12 @@ export const tier = {
     particlePointSize: 0.072,
     photoPointSize: 0.075,
     ambientCount: 320,
+
+    buildSec: 1.9,
+    revealTint: [1.00, 0.90, 0.72],
+    depthFloor: 0.78,
+    depthSpan: 2.3,
+    sideDim: 0.88,
 
     elemAlpha: 0.46,
     flareSize: 2.4,

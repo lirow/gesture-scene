@@ -26,7 +26,7 @@ try {
       rotation: window.__tree.group.rotation.y,
     }));
     assert.equal(info.preset, preset);
-    assert.equal(info.particles, preset === 'heart' ? (mobile ? 8000 : 11000) : (mobile ? 3400 : 4200));
+    assert.equal(info.particles, preset === 'heart' ? (mobile ? 10000 : 15000) : (mobile ? 3400 : 4200));
     assert.ok(info.ready);
     await page.screenshot({ path: path.join(output, `${preset}-${mobile ? 'mobile' : 'desktop'}.png`) });
     const pixels = await page.evaluate(() => {

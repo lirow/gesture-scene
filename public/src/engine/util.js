@@ -43,15 +43,22 @@ function hexToRgba(hex, a) {
 /**
  * 大范围柔光（氛围光）贴图：中心亮、向外按指数衰减到 0。
  * 最后一档必须是 alpha 0，否则 Sprite 的四条边会露出一个方框。
+ * core 给了就先画一小段珠白内核，再过渡到本体色 —— 纯单色的大柔光看起来像贴纸，
+ * 内核偏白、外圈才是本色，才像「有个光源在雾里」。
  */
-export function makeGlowTexture(color = '#ff4d8a', size = 256) {
+export function makeGlowTexture(color = '#ff4d8a', size = 256, core = null) {
   const cv = document.createElement('canvas');
   cv.width = cv.height = size;
   const ctx = cv.getContext('2d');
   const c = size / 2;
   const g = ctx.createRadialGradient(c, c, 0, c, c, c);
-  g.addColorStop(0, hexToRgba(color, 0.95));
-  g.addColorStop(0.14, hexToRgba(color, 0.62));
+  g.addColorStop(0, core ? hexToRgba(core, 0.52) : hexToRgba(color, 0.95));
+  if (core) {
+    g.addColorStop(0.09, hexToRgba(core, 0.34));
+    g.addColorStop(0.20, hexToRgba(color, 0.50));
+  } else {
+    g.addColorStop(0.14, hexToRgba(color, 0.62));
+  }
   g.addColorStop(0.32, hexToRgba(color, 0.28));
   g.addColorStop(0.55, hexToRgba(color, 0.09));
   g.addColorStop(0.78, hexToRgba(color, 0.02));
